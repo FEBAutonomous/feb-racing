@@ -575,6 +575,15 @@ def cmd_up(args):
     ws = in_box(args.ws) if args.ws else in_box(default_ws())
     track = resolve_track(args.track)
     up = ["docker", "exec", "-u", "feb", BOX, "feb-up", "--ws", ws]
+    # the stack's pip dependencies: each package's requirements.txt, installed into <ws>/.pydeps in the box (once per
+    # change of the files) and put on the launch's PYTHONPATH. See febrace/runner.py, the same step practice runs.
+    from febrace.runner import install_pydeps
+    try:
+        pydeps = install_pydeps(pathlib.Path(args.ws).resolve() if args.ws else default_ws(), ws, ["docker", "exec", "-u", "feb", BOX, "pip3"])
+    except RuntimeError as e:
+        fail(str(e))
+    if pydeps:
+        up[2:2] = ["-e", f"PYTHONPATH={pydeps}"]
     if args.stack:
         up += ["--stack", args.stack]
     if args.noise:

@@ -96,8 +96,10 @@ Edit on the laptop with anything, or in VS Code attached to the box. Both see th
 A file you create in the box is yours on the laptop, owned by you.
 
 What does not survive `feb reset` or an image update: apt and pip installs, build folders you put
-outside `~/FEB`, bash history. Put a dependency your package needs in its `package.xml` or a
-`requirements.txt` so the next person gets it, and tell us if the image should carry it.
+outside `~/FEB`, bash history. A Python package your code needs goes in a `requirements.txt` beside
+your package's `package.xml`: `feb up` and `feb practice` install it (into `.pydeps/` in your workspace,
+which survives resets) before every build, and the organiser's harness does the same on submission.
+Only a dependency that needs an apt package or a compiler still goes through us, into the image.
 
 ## Your code
 

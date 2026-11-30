@@ -5,6 +5,7 @@ Used by the organiser's `feb-race` (headless Linux build, submitted images) and 
 members' `feb practice` (their window, their devkit container with ./stack mounted).
 """
 import datetime as dt
+import hashlib
 import json
 import shlex
 import os
@@ -22,6 +23,53 @@ PROXY_IMAGE = os.environ.get("FEB_DEVKIT_IMAGE", "ghcr.io/febautonomous/feb-devk
 BRIDGE_RATE = 10.0   # Hz delivered to every scored container: what a laptop with a window gets
 BAG_TOPICS = ["lidar", "imu", "left_encoder", "right_encoder", "steering", "throttle", "steering_command",
               "throttle_command", "ips", "lap_count", "collision_count", "last_lap_time"]
+
+
+PYDEPS_DIR = ".pydeps"       # a workspace's pip dependencies, installed beside the code so they survive resets and travel with it
+
+
+def requirement_files(ws):
+    """Every `requirements.txt` that sits beside a `package.xml` under ws (not in build/, install/ or .pydeps/)."""
+    ws = pathlib.Path(ws)
+    out = []
+    for p in sorted(ws.rglob("package.xml")):
+        s = str(p)
+        if "/build/" in s or "/install/" in s or f"/{PYDEPS_DIR}/" in s:
+            continue
+        r = p.parent / "requirements.txt"
+        if r.is_file():
+            out.append(r)
+    return out
+
+
+def install_pydeps(ws, container_ws, pip, log=print):
+    """pip-install each package's requirements.txt under ws into ws/.pydeps, through `pip` (a command prefix that
+    runs pip3 in a container seeing ws at container_ws). Versions the image already has are pinned by a constraints
+    file taken from that image (pip freeze), so a copy in .pydeps never shadows a system package with another
+    version. Stamped by the files' contents: nothing runs when nothing changed. Returns the container path to put
+    on PYTHONPATH, or None when no package has a requirements.txt."""
+    ws = pathlib.Path(ws).resolve()
+    files = requirement_files(ws)
+    if not files:
+        return None
+    deps = ws / PYDEPS_DIR
+    deps.mkdir(exist_ok=True)
+    target = f"{container_ws}/{PYDEPS_DIR}"
+    stamp = hashlib.sha1(b"".join(f.relative_to(ws).as_posix().encode() + f.read_bytes() for f in files)).hexdigest()
+    stamp_file = deps / "stamp"
+    if stamp_file.is_file() and stamp_file.read_text().strip() == stamp:
+        return target
+    frozen = subprocess.run(pip + ["freeze"], capture_output=True, text=True)
+    (deps / "constraints.txt").write_text(frozen.stdout if frozen.returncode == 0 else "")
+    for f in files:
+        rel = f.relative_to(ws).as_posix()
+        log(f"installing {rel} into {PYDEPS_DIR}/ ...")
+        r = subprocess.run(pip + ["install", "--quiet", "--no-warn-script-location", "--upgrade", "--target", target,
+                                  "-c", f"{target}/constraints.txt", "-r", f"{container_ws}/{rel}"])
+        if r.returncode != 0:
+            raise RuntimeError(f"pip install -r {rel} failed (exit {r.returncode}): fix the file and run again")
+    stamp_file.write_text(stamp)
+    return target
 
 
 class Attempt:
@@ -67,8 +115,14 @@ class Attempt:
         cmd = ["docker", "run", "-d", "--rm", "--name", self.container, "-p", f"{self.port}:4567", "-e", "ROS_LOCALHOST_ONLY=1",
                "-e", "FEB_FOXGLOVE=0"]
         if self.stack_dir:
-            cmd += ["-v", f"{pathlib.Path(self.stack_dir).resolve()}:/home/autodrive_devkit/src/stack",
-                    "-e", f"FEB_LAUNCH={self.stack_cmd}", "-e", f"FEB_ADAPTER={self.adapter}"]
+            stack = pathlib.Path(self.stack_dir).resolve()
+            mount = f"{stack}:/home/autodrive_devkit/src/stack"
+            cmd += ["-v", mount, "-e", f"FEB_LAUNCH={self.stack_cmd}", "-e", f"FEB_ADAPTER={self.adapter}"]
+            # the stack's pip dependencies (each package's requirements.txt), installed beside it before the build
+            target = install_pydeps(stack, "/home/autodrive_devkit/src/stack",
+                                    ["docker", "run", "--rm", "-v", mount, "--entrypoint", "pip3", self.image])
+            if target:
+                cmd += ["-e", f"PYTHONPATH={target}"]
         subprocess.run(cmd + [self.image], check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["docker", "cp", str(PROBE), f"{self.container}:/tmp/feb_probe.py"], check=True)
 

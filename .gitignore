@@ -9,3 +9,6 @@ stack/
 **/install/
 **/log/
 tools/_tracks/
+
+# pip dependencies feb up / feb practice install beside a workspace (each package's requirements.txt)
+.pydeps/
