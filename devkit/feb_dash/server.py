@@ -14,6 +14,9 @@ tailnet) can open. Standard library only, so it runs wherever `feb` runs (Linux,
   GET /cmd?x=frame|scan   ask the relay for one full-resolution camera frame / scan (arrives on the stream)
   POST /camera     {"auto_exposure": bool, "exposure": int, "auto_wb": bool, "white_balance": int} -> the camera node
   POST /save       {"name": "venue", "yaml": "..."} -> <venues dir>/venue.yaml (the driver's config/venues/)
+  GET  /profiles   the saved venue profiles: {"dir": ..., "profiles": [{"name", "yaml"}]}
+  POST /record     {"seconds": 60, "name": "tune"} starts a bag of the sensors in the box (FEB/bags/NAME_STAMP),
+                   {"stop": true} stops it; GET /record says whether one is running
 """
 import argparse, json, os, pathlib, queue, signal, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -146,6 +149,52 @@ def save_profile(body):
     return {"ok": True, "path": str(path), "profile": name}
 
 
+def list_profiles():
+    """The venue profiles in the driver's config/venues/, name and text."""
+    if VENUES is None or not VENUES.is_dir():
+        return {"dir": str(VENUES) if VENUES else None, "profiles": []}
+    out = []
+    for f in sorted(VENUES.glob("*.yaml")):
+        try:
+            out.append({"name": f.stem, "yaml": f.read_text()})
+        except OSError:
+            pass
+    return {"dir": str(VENUES), "profiles": out}
+
+
+RECORD_TOPICS = ("/scan /scan_raw /camera/color/image_raw /camera/color/camera_info /imu /sensors/imu/raw /odom "
+                 "/commands/motor/speed /commands/servo/position /sensors/servo_position_command /drive /ackermann_cmd /joy "
+                 "/feb/battery /feb/battery_text /feb/state /feb/cones /feb/pose /feb/detections /feb/map /tf /tf_static")
+
+
+def record(body):
+    """Start or stop a sensor bag in the box: what a retraining or a replay needs, written under FEB/bags/."""
+    import re
+    if BOX is None:
+        return {"ok": False, "error": "no box to record in"}
+    if body.get("stop"):
+        subprocess.run(["docker", "exec", BOX, "pkill", "-INT", "-f", "ros2 bag record"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        return {"ok": True, "running": False}
+    seconds = max(5, min(600, int(body.get("seconds") or 60)))
+    name = re.sub(r"[^a-z0-9_-]", "", str(body.get("name") or "tune").lower()) or "tune"
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    bag = "/home/feb/FEB/bags/%s_%s" % (name, stamp)
+    inner = ("source /opt/ros/humble/setup.bash; mkdir -p /home/feb/FEB/bags; cd /home/feb/FEB/bags; "
+             "timeout -s INT %d ros2 bag record -o %s %s > %s.record.log 2>&1" % (seconds, bag, RECORD_TOPICS, bag))
+    try:
+        subprocess.run(["docker", "exec", "-d", "-u", "feb", BOX, "bash", "-lc", inner], check=True, timeout=20)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "running": True, "bag": bag.replace("/home/feb/", "~/"), "seconds": seconds}
+
+
+def record_status():
+    if BOX is None:
+        return {"running": False}
+    r = subprocess.run(["docker", "exec", BOX, "pgrep", "-f", "ros2 bag record"], capture_output=True, timeout=10)
+    return {"running": r.returncode == 0}
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -165,6 +214,10 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path in ("/", "/index.html"):
             self.send(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
+        elif path == "/profiles":
+            self.send(200, json.dumps(list_profiles()).encode(), "application/json")
+        elif path == "/record":
+            self.send(200, json.dumps(record_status()).encode(), "application/json")
         elif path in ("/tune", "/tune.html"):
             self.send(200, (HERE / "tune.html").read_bytes(), "text/html; charset=utf-8")
         elif path == "/cmd":
@@ -199,6 +252,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, json.dumps(set_camera(body)).encode(), "application/json")
         elif path == "/save":
             self.send(200, json.dumps(save_profile(body)).encode(), "application/json")
+        elif path == "/record":
+            self.send(200, json.dumps(record(body)).encode(), "application/json")
         else:
             self.send(404, b"not found", "text/plain")
 

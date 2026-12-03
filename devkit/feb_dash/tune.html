@@ -39,7 +39,7 @@
   input[type=number] { width: 84px; font-family: var(--mono); }
   textarea { width: 100%; min-height: 150px; font-family: var(--mono); font-size: 11.5px; resize: vertical; }
   .msg { font-size: 12px; color: var(--ink-3); margin-top: 6px; min-height: 16px; word-break: break-all; }
-  .msg.ok { color: var(--good); } .msg.bad { color: var(--bad); }
+  .msg.ok { color: var(--good); } .msg.bad { color: var(--bad); } .right.ok { color: var(--good); } .right.bad { color: var(--bad); }
   label.ck { display: inline-flex; gap: 6px; align-items: center; font-size: 12.5px; color: var(--ink-2); }
 </style>
 </head>
@@ -56,11 +56,15 @@
     <div class="stats" id="stats"></div>
   </section>
   <aside class="side">
+    <section class="panel"><h3>Ready to drive? <span class="right" id="readyverdict">waiting…</span></h3>
+      <div class="grp"><div class="msg" id="ready">Boxes the detector drew in the last ten seconds, per colour, and how many lidar cones they coloured. Point the car at a few cones of each colour before trusting the verdict.</div></div>
+    </section>
     <section class="panel"><h3>Colour ranges <span class="right">H 0–180 · S,V 0–255</span></h3><div id="colours"></div></section>
     <section class="panel"><h3>Image band and blobs</h3><div id="band"></div></section>
     <section class="panel"><h3>Camera vs lidar</h3><div id="geom"></div></section>
     <section class="panel"><h3>Camera lock</h3>
       <div class="grp">
+        <div class="btns"><button id="pre_day" title="auto exposure on, white balance locked to daylight: carries through a sunset without the colours drifting">Daylight</button><button id="pre_indoor" title="auto exposure on, white balance locked to room light (4500 K)">Indoor</button><button id="pre_auto" title="everything automatic">Auto</button><span class="msg">presets: set and apply</span></div>
         <div class="btns"><label class="ck"><input type="checkbox" id="ae" checked> auto exposure</label><input type="number" id="exp" value="100" min="1" max="10000" title="exposure, RealSense units (~1/10 ms)"></div>
         <div class="btns"><label class="ck"><input type="checkbox" id="awb" checked> auto white balance</label><input type="number" id="wb" value="4600" min="2800" max="6500" step="100" title="white balance, K"></div>
         <div class="btns"><button id="applycam">Apply to camera now</button><span class="msg" id="cammsg"></span></div>
@@ -69,11 +73,18 @@
     </section>
     <section class="panel"><h3>Venue profile <span class="right" id="venuedir"></span></h3>
       <div class="grp">
+        <div class="btns"><select id="profiles" style="flex:1"><option value="">saved profiles…</option></select><button id="loadprof" title="put this profile into the sliders and the camera fields">Load</button><button id="applyprof" title="load it and set the camera now">Load + apply</button></div>
         <div class="btns"><input type="text" id="vname" placeholder="venue name, e.g. apartment, rfs, michigan" style="flex:1"><button class="gold" id="save">Save</button></div>
         <div class="msg" id="savemsg"></div>
         <textarea id="yaml" spellcheck="false"></textarea>
         <div class="btns"><button id="load">Load this YAML into the sliders</button><button id="reset">Reset to the car's defaults</button></div>
         <div class="msg">Then: <code>./feb up --car --driver feb_cone_racer --mode-name inspection --profile NAME</code>. Commit the file so the team has it.</div>
+      </div>
+    </section>
+    <section class="panel"><h3>Record for training <span class="right" id="recstate"></span></h3>
+      <div class="grp">
+        <div class="btns"><input type="number" id="recsecs" value="60" min="5" max="600" step="5" title="seconds"><input type="text" id="recname" value="tune" placeholder="name" style="width:9em"><button class="gold" id="rec">Record</button><button id="recstop">Stop</button></div>
+        <div class="msg" id="recmsg">A bag of the camera, lidar, IMU, odometry and the racer's topics, written under FEB/bags/ on this machine. A minute of the cones in today's light is what a retraining needs; a lap is what a replay needs.</div>
       </div>
     </section>
   </aside>
@@ -234,6 +245,27 @@
     const count = l => all.filter(b => b.label === l).length;
     $("stats").innerHTML = `${useDet ? "<span><b>detector mode</b>: boxes from the racer's CNN (masks hidden)</span>" : ""}<span>lidar cones <b>${cl.length}</b></span><span>in image <b>${cols.filter(u => !isNaN(u) && u >= 0 && u <= W).length}</b></span><span>${useDet ? "boxes" : "blobs"} <b style="color:${COL.blue}">${count("blue")}</b> / <b style="color:${COL.yellow}">${count("yellow")}</b> / <b style="color:${COL.orange}">${count("orange")}</b></span><span>coloured cones <b>${matched}</b></span>${frame ? "" : "<span>no frame yet: is the camera publishing?</span>"}`;
     $("yaml").value = toYaml();
+    readiness(all, matched, cl.length);
+  }
+
+  // ---- readiness: a rolling ten seconds of what the detector drew and how many lidar cones it coloured
+  const READY = [];
+  function readiness(all, matched, nlidar) {
+    const now = performance.now();
+    READY.push({ t: now, b: all.filter(x => x.label === "blue").length, y: all.filter(x => x.label === "yellow").length, o: all.filter(x => x.label === "orange").length, m: matched, n: nlidar });
+    while (READY.length && now - READY[0].t > 10000) READY.shift();
+    const sum = k => READY.reduce((a, r) => a + r[k], 0), frames = READY.length;
+    const det = detectorMode(), seen = { blue: sum("b"), yellow: sum("y"), orange: sum("o") };
+    const missing = Object.keys(seen).filter(c => seen[c] === 0);
+    let verdict, cls;
+    if (!frame) { verdict = "no camera frame"; cls = "bad"; }
+    else if (!det) { verdict = "no detections from the racer"; cls = "bad"; }
+    else if (missing.length === 3) { verdict = "no cones in view"; cls = "bad"; }
+    else if (sum("m") === 0) { verdict = "boxes but no lidar cone under them: check the geometry"; cls = "bad"; }
+    else if (missing.length) { verdict = "ready (no " + missing.join(", ") + " seen yet)"; cls = "ok"; }
+    else { verdict = "ready"; cls = "ok"; }
+    $("readyverdict").textContent = verdict; $("readyverdict").className = "right " + cls;
+    $("ready").innerHTML = `last 10 s (${frames} frames): boxes <b style="color:${COL.blue}">${seen.blue}</b> blue / <b style="color:${COL.yellow}">${seen.yellow}</b> yellow / <b style="color:${COL.orange}">${seen.orange}</b> orange · lidar cones coloured <b>${(sum("m") / Math.max(frames, 1)).toFixed(1)}</b> of <b>${(sum("n") / Math.max(frames, 1)).toFixed(1)}</b> per frame · ${det ? "detector live" : "detector silent: the Tune page falls back to HSV masks"}`;
   }
 
   // ---- yaml
@@ -273,6 +305,32 @@
       $("savemsg").textContent = r.ok ? `saved ${r.path} — launch with --profile ${r.profile}` : r.error; $("savemsg").className = "msg " + (r.ok ? "ok" : "bad"); }
     catch (e) { $("savemsg").textContent = "dash server unreachable"; $("savemsg").className = "msg bad"; }
   };
+  // ---- camera presets: set the fields and apply in one click
+  const preset = (ae, awb, wb) => async () => { $("ae").checked = ae; $("awb").checked = awb; if (wb) $("wb").value = wb; schedule(); await $("applycam").onclick(); };
+  $("pre_day").onclick = preset(true, false, 5500);
+  $("pre_indoor").onclick = preset(true, false, 4500);
+  $("pre_auto").onclick = preset(true, true, 0);
+  // ---- saved profiles: pick one, load it into the sliders and camera fields, optionally set the camera now
+  let PROFILES = [];
+  async function loadProfiles() {
+    try { const r = await (await fetch("/profiles")).json(); PROFILES = r.profiles || [];
+      const sel = $("profiles"); sel.innerHTML = '<option value="">saved profiles…</option>' + PROFILES.map(pr => `<option value="${pr.name}">${pr.name}</option>`).join(""); }
+    catch (e) { PROFILES = []; }
+  }
+  function pickProfile() { const pr = PROFILES.find(x => x.name === $("profiles").value); if (!pr) { $("savemsg").textContent = "pick a profile"; $("savemsg").className = "msg bad"; return null; } $("yaml").value = pr.yaml; $("vname").value = pr.name; fromYaml(pr.yaml); $("savemsg").textContent = `loaded ${pr.name}`; $("savemsg").className = "msg ok"; return pr; }
+  $("loadprof").onclick = () => { pickProfile(); };
+  $("applyprof").onclick = async () => { if (pickProfile()) await $("applycam").onclick(); };
+  loadProfiles();
+  const saveHandler = $("save").onclick; $("save").onclick = async () => { await saveHandler(); loadProfiles(); };
+  // ---- recorder
+  async function recState() { try { const r = await (await fetch("/record")).json(); $("recstate").textContent = r.running ? "recording" : ""; $("recstate").className = "right " + (r.running ? "ok" : ""); } catch (e) {} }
+  $("rec").onclick = async () => {
+    try { const r = await (await fetch("/record", { method: "POST", body: JSON.stringify({ seconds: parseInt($("recsecs").value || 60, 10), name: $("recname").value }) })).json();
+      $("recmsg").textContent = r.ok ? `recording ${r.seconds} s to ${r.bag}` : r.error; $("recmsg").className = "msg " + (r.ok ? "ok" : "bad"); recState(); }
+    catch (e) { $("recmsg").textContent = "dash server unreachable"; $("recmsg").className = "msg bad"; }
+  };
+  $("recstop").onclick = async () => { try { await fetch("/record", { method: "POST", body: JSON.stringify({ stop: true }) }); $("recmsg").textContent = "stopped"; $("recmsg").className = "msg"; recState(); } catch (e) {} };
+  setInterval(recState, 3000);
   redraw();
 })();
 </script>

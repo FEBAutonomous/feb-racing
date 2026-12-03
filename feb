@@ -839,7 +839,9 @@ def profile_dir(args):
     for card in cards(pathlib.Path(args.ws)):
         m = load_yaml(card) or {}
         if m.get("name") == args.driver:
-            return card.parent / "config" / "venues"
+            # a wrapper driver (feb_cone_cnn_racer launches feb_cone_racer) names the folder its racer reads: `venues:`
+            # in the card, relative to the card
+            return (card.parent / m["venues"]).resolve() if m.get("venues") else card.parent / "config" / "venues"
     return None
 
 

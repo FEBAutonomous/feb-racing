@@ -15,3 +15,4 @@ modes:
     max_speed: 0.8
 default_mode: trackdrive
 adapter: {speed_per_throttle: 25.11, throttle_kp: 0.0, throttle_ki: 0.0, throttle_slew: 100.0, speed_window: 0.05}
+venues: ../feb_cone_racer/config/venues    # the profiles the racer reads (the Tune page saves and lists them there)
