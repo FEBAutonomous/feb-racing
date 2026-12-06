@@ -113,6 +113,8 @@ DEFAULTS = dict(
     gate_radius=4.5,          # m from the lap's start within which the gate's big cones stand; an orange or wide thing farther out is not a cone
     big_cone_width=0.11,      # m, at this lidar's height (near the tip of a small cone) a small cone shows 0.04-0.08 m, a big one 0.12-0.16; a cluster at least this wide may be a big cone, which stands only at the start gate (0 = off)
     scan_odometry=True,       # mapping lap: the motion between scans from the lidar scan matched against the last keyframe scans (scanmatch.py); off = wheels + IMU
+    race_scan_yaw=True,       # racing: the heading stays the scan matcher's (the frame the map is in), not the IMU's drifting one
+    debug_yaw_drift=0.0,      # rad/s added to the IMU heading, a test of the above (0 = off)
     odom_scale=1.0,           # wheel-speed distance scale on the mapping lap (1.0 until the 10 m roll is measured)
     camera_only_min_seen=0,   # with the lidar-only admission on: a camera-coloured landmark the lidar never confirmed needs this many sightings (0 = off)
     freeze_dump="",           # debug: write every landmark (position, votes, count, side of the path) to this JSON file at closure
@@ -262,6 +264,10 @@ class Racer(Node):
     def on_imu(self, msg):
         q = msg.orientation
         self.yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        if self.p["debug_yaw_drift"] != 0.0:        # test knob: an IMU whose heading drifts, as the car's did outdoors
+            t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+            self._drift_t0 = getattr(self, "_drift_t0", t)
+            self.yaw = math.atan2(math.sin(self.yaw + self.p["debug_yaw_drift"] * (t - self._drift_t0)), math.cos(self.yaw + self.p["debug_yaw_drift"] * (t - self._drift_t0)))
         self.yaw_rate = msg.angular_velocity.z
 
     def on_steer_fb(self, msg):
@@ -342,6 +348,13 @@ class Racer(Node):
         self.publish_cones(msg.header, cones)
 
         if self.mode == "RACING":
+            if p["scan_odometry"] and p["race_scan_yaw"]:
+                # the heading the map was built in is the scan matcher's, not the IMU's: the IMU's own yaw drifts over
+                # the mapping lap by whatever the matcher corrected, and racing on it turned the whole scene against
+                # the map (2026-12-05: 6 cones matched on the first racing scan, 0 from the second). The matcher keeps
+                # running here, for the heading only; the position is the tyre model's plus the map match
+                _, yaw_sm = self.scan_odo.update(msg, self.yaw, max(self.speed, 0.0) * dt)
+                self.yaw = yaw_sm
             steer, throttle = self.race_scan(t, dt, clusters, cones)
             if self.halted:
                 steer, throttle = 0.0, 0.0
