@@ -21,6 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-humble-rplidar-ros \
         ros-humble-realsense2-camera \
         ros-humble-serial-driver ros-humble-asio-cmake-module ros-humble-io-context \
+        ros-humble-slam-toolbox ros-humble-robot-localization \
     && rm -rf /var/lib/apt/lists/* \
     && test -f /opt/ros/humble/lib/librclcpp.so    # a broken ROS install fails here, not three layers later
 
