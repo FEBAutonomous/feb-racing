@@ -300,11 +300,16 @@ class Racer(Node):
             self.ctl.reset()
             self.integral, self.throttle, self.v_cmd = 0.0, 0.0, 0.0
             self.stalled_since, self.push_until = None, None
-            if self.halted and self.mode == "MAPPING":
-                # a halt on the mapping lap (blind, stuck) is not final on the real car: the button was
-                # released, the car was carried back, the button is held again, so the lap goes on
+            # the stuck test judges motion since the button was pressed: the match positions and the still
+            # scenes gathered while the car waited in IDLE are a parked car, not a stuck one (2026-12-07: the
+            # first racing press halted in its first scan on 13 s of standing still before it)
+            self.live_since = self.last_t
+            self.icp_track, self.still_since = [], None
+            if self.halted:
+                # a halt (blind, stuck, lost) is not final on the real car: the button was released, the
+                # car was carried back or freed, the button is held again, so the drive goes on
                 self.halted, self.recovering = False, False
-                self.get_logger().info("autonomous: the earlier stop is cleared, mapping goes on")
+                self.get_logger().info("autonomous: the earlier stop is cleared, %s goes on" % self.mode.lower())
             self.get_logger().info("autonomous: control starts clean (map and position kept)")
         elif self.live and not live:
             self.get_logger().info("not driving: %s" % msg.data)
@@ -1397,6 +1402,8 @@ class Racer(Node):
         the same spot for that long."""
         if self.body.v < 0.5 and self.throttle < 0.05:
             return False
+        if t - getattr(self, "live_since", -1e9) < 3.0:
+            return False                    # too soon after the button to have gone anywhere
         if self.still_since is not None and t - self.still_since > 3.0:
             return True
         old = [e for e in self.icp_track if t - e[0] > 3.0]
