@@ -83,20 +83,25 @@ After closure the log says `lap one N% on the team's local path`: that N is the 
 
 ## 3. Wall racer (needs walls or barriers around the track)
 
+`feb_wall_racer` maps on slam_toolbox (pose-graph SLAM with loop closure). It needs the devkit image
+of 2026-12-07 or later on the car: `./feb update` on the car, on good Wi-Fi (a 6 GB pull), once.
+
 ```
-./feb stop && ./feb up --car --driver feb_racer --mode-name inspection --ws /home/feb/FEB/feb-racing/stack --headless --no-foxglove
+./feb stop && ./feb up --car --driver feb_wall_racer --mode-name inspection --ws /home/feb/FEB/feb-racing/stack --headless --no-foxglove
 ```
 
 | step | do | expect |
 |---|---|---|
-| 1 | hold **autonomous** | car drives the warm-up lap on the gap follower; dash shows the grey wall map growing |
-| 2 | watch `feb logs` | `WARMUP score 0.5-0.8 ...` every 2 s; above 0.45 it is localising |
-| 3 | back at the start | `lap closed after N m: building the raceline`, `RACE: raceline ...` |
-| 4 | dash | the raceline loop coloured by speed; status `race | match 0.6 ...` |
+| 1 | hold **autonomous** | car drives the warm-up lap on the gap follower; dash shows the wall map growing |
+| 2 | watch `feb logs` | `WARMUP pose (...) ... slam 0.1s` every 2 s: slam_toolbox is publishing map->odom |
+| 3 | back at the start | `lap closed after N m: waiting for slam_toolbox's map`, then `RACE: raceline ...` |
+| 4 | dash | the raceline loop coloured by speed; status `racing the raceline | ... | 0.1 m off` |
 
-Decisions: score under 0.45 for more than a few lines, or `relocalised` repeating: it is on the
-reactive law, which still drives; the walls are too far or too irregular for the matcher. Note the
-spot. `raceline build failed`: it stays on the warm-up law and tries again next lap.
+Decisions: `slam: no map->odom yet` for more than 5 s while moving: slam_toolbox is not running
+(`./feb logs | grep slam_toolbox`). `off the raceline: the gap follower drives`: the pose jumped;
+it comes back by itself when the line is near again, note the spot. `raceline build failed`: it
+stays on the warm-up law and tries again next lap. The old `feb_racer` (own scan matcher) is kept
+for the simulator only.
 
 ## 4. After each test
 
